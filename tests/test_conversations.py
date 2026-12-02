@@ -1,6 +1,6 @@
-import config
+from rag_core import config
 from app.conversations import ConversationStore, make_title
-from src.pipeline import collection_for
+from rag_core.pipeline import collection_for
 
 
 def test_conversation_roundtrip_keeps_order_and_meta(tmp_path):
@@ -53,3 +53,20 @@ def test_history_from_keeps_last_turns_and_skips_errors():
     assert [m["content"] for m in history_from(conv, 3)] == ["p1", "r1", "p3", "r3"]
     assert [m["content"] for m in history_from(conv, 1)] == ["p3", "r3"]
     assert history_from(conv, 0) == [] and history_from({"messages": []}, 3) == []
+
+
+def test_rating_only_on_assistant_messages(tmp_path):
+    store = ConversationStore(tmp_path / "c.db")
+    conv = store.create("p")
+    user_id = store.add_message(conv["id"], "user", "p")
+    bot_id = store.add_message(conv["id"], "assistant", "r")
+    assert not store.rate(user_id, 1)
+    assert store.rate(bot_id, -1, "  faltou o prazo  ")
+    msg = store.get(conv["id"])["messages"][1]
+    assert (msg["id"], msg["rating"], msg["rating_comment"]) == (bot_id, -1, "faltou o prazo")
+    assert store.rate(bot_id, None, "ignorado")      # remover a avaliação também limpa o comentário
+    msg = store.get(conv["id"])["messages"][1]
+    assert msg["rating"] is None and msg["rating_comment"] is None
+
+
+# ── Correções da revisão e melhorias de desempenho ──

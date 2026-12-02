@@ -20,8 +20,11 @@ Endpoints:
   POST   /api/ask                   → resposta em streaming (Server-Sent Events), salva na conversa
   POST   /api/messages/{id}/rating  → 👍/👎 numa resposta (lido pelo monitor)
 
-Cada pergunta grava um trace em data/telemetry.db (tempos por etapa, tokens,
-configuração e sinais de qualidade) — é o que o monitor (monitor/server.py) mostra.
+O RAG em si vem do pacote rag_core (repositório RAG-Core). Os dados ficam em
+RAG_HOME (padrão: esta pasta): docs/, data/ e eval/results/.
+
+Cada pergunta grava um trace em RAG_HOME/data/telemetry.db (tempos por etapa,
+tokens, configuração e sinais de qualidade) — é o que o monitor (RAG-Monitor) mostra.
 
 Embedder e vector store são carregados UMA vez e compartilhados entre o
 Indexer e o RAGPipeline (o bge-m3 ocupa ~2 GB). Um lock serializa indexação
@@ -43,21 +46,24 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
-os.chdir(ROOT)  # source_id() é relativo ao diretório atual: "docs/arquivo.md"
+os.chdir(ROOT)  # o .env desta pasta pode definir RAG_HOME
+os.environ.setdefault("RAG_HOME", str(ROOT))  # sem RAG_HOME, os dados (docs/, data/) ficam aqui
 sys.stdout.reconfigure(encoding="utf-8", line_buffering=True)  # logs aparecem na hora
 
 from fastapi import FastAPI, HTTPException, UploadFile
 from fastapi.responses import FileResponse, StreamingResponse
 from pydantic import BaseModel, Field
 
-import config
 from app.conversations import ConversationStore, history_from
-from src.evaluation.metrics import answer_signals
-from src.observability.telemetry import TelemetryStore, trace_from_result
-from src.ingestion.loader import DocumentLoader
-from src.pipeline import Indexer, RAGPipeline, build_embedder, build_vector_store, collection_for
+from rag_core import config
+from rag_core.evaluation.metrics import answer_signals
+from rag_core.ingestion.loader import DocumentLoader
+from rag_core.observability.telemetry import TelemetryStore, trace_from_result
+from rag_core.pipeline import Indexer, RAGPipeline, build_embedder, build_vector_store, collection_for
 
-DOCS_DIR = ROOT / "docs"
+HOME = config.RAG_HOME
+os.chdir(HOME)  # source_id() é relativo ao diretório atual: "docs/arquivo.md"
+DOCS_DIR = config.DOCS_DIR
 STATIC_DIR = Path(__file__).resolve().parent / "static"
 SUPPORTED = DocumentLoader.SUPPORTED_EXTENSIONS
 
@@ -244,7 +250,7 @@ def list_documents():
         d["chunks"] += 1
         d["chars"] += len(c["text"] or "")
     for d in docs.values():
-        d["in_docs_folder"] = (ROOT / d["source"]).is_file()
+        d["in_docs_folder"] = (HOME / d["source"]).is_file()
     return sorted(docs.values(), key=lambda d: d["file_name"].lower())
 
 
@@ -286,7 +292,7 @@ def delete_document(source: str, delete_file: bool = True):
     with lock:
         removed = indexer.remove_source(source)
         pipeline.refresh()
-    path = (ROOT / source).resolve()
+    path = (HOME / source).resolve()
     file_deleted = False
     # Só apaga arquivos dentro de docs/ — nunca um caminho arbitrário vindo da requisição
     if delete_file and path.is_file() and path.is_relative_to(DOCS_DIR.resolve()):
@@ -301,7 +307,7 @@ def delete_document(source: str, delete_file: bool = True):
 def reindex():
     indexer, pipeline = components()
     with lock:
-        stats = indexer.index(str(DOCS_DIR.relative_to(ROOT)))
+        stats = indexer.index(str(DOCS_DIR.relative_to(HOME)))
         pipeline.refresh()
     return {"stats": stats}
 
@@ -421,7 +427,7 @@ def switch_index(choice: IndexChoice):
             new_indexer = Indexer(strategy=strategy, embedder=embedder, vector_store=store)
             emit("status", f"Indexando a pasta docs/ ({model.split('/')[-1]} + {strategy})…"
                  if not store.indexed_documents() else "Sincronizando esse índice com a pasta docs/…")
-            stats = new_indexer.index(str(DOCS_DIR.relative_to(ROOT)))
+            stats = new_indexer.index(str(DOCS_DIR.relative_to(HOME)))
 
             _state["indexer"] = new_indexer
             pipeline.set_embedding(embedder, store)
@@ -590,5 +596,5 @@ if __name__ == "__main__":
     parser.add_argument("--host", default="127.0.0.1", help="Use 0.0.0.0 para acessar de outra máquina da rede")
     parser.add_argument("--port", type=int, default=8765)
     args = parser.parse_args()
-    print(f"\n🌐 RAG em http://{args.host}:{args.port}\n")
+    print(f"\n🌐 RAG em http://{args.host}:{args.port}  (dados em {HOME})\n")
     uvicorn.run(app, host=args.host, port=args.port)

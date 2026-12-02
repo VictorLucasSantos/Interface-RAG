@@ -188,7 +188,7 @@
         Modelo <select id="opt-model"></select></label>
       <label class="toggle" title="Usa as últimas trocas desta conversa para entender perguntas de acompanhamento (&quot;e o segundo?&quot;, &quot;isso vale para estagiários?&quot;). Antes da busca, o modelo reescreve a pergunta como independente; custa uma chamada extra ao LLM a partir da 2ª pergunta.">
         <input type="checkbox" id="opt-history"> Histórico <small>contexto</small></label>
-      <label class="toggle" title="Reordena os 30 candidatos com um cross-encoder (bge-reranker-v2-m3). Mais preciso, ~1-3 s a mais por pergunta. Na primeira vez baixa/carrega ~2 GB.">
+      <label class="toggle" title="Reordena os 20 melhores candidatos com um cross-encoder (bge-reranker-v2-m3). Mais preciso, ~1-3 s a mais por pergunta. Na primeira vez baixa/carrega ~2 GB.">
         <input type="checkbox" id="opt-rerank"> Reranker <small>mais preciso</small></label>
       <label class="toggle" title="O LLM escreve uma resposta hipotética e ela também é usada na busca vetorial. Ajuda perguntas vagas ou com vocabulário diferente dos documentos; custa uma chamada extra ao LLM.">
         <input type="checkbox" id="opt-hyde"> HyDE <small>perguntas vagas</small></label>
