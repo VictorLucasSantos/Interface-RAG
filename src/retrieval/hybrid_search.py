@@ -66,7 +66,11 @@ def reciprocal_rank_fusion(
     for results, weight in zip(results_lists, weights):
         for rank, result in enumerate(results):
             doc_id = result.get("id") or result["text"]
-            entry = scores.setdefault(doc_id, {"rrf_score": 0.0, "doc": result})
+            entry = scores.setdefault(doc_id, {"rrf_score": 0.0, "doc": dict(result)})
+            # O mesmo trecho vindo de outra lista traz campos próprios (ex.: o score
+            # vetorial e o do BM25): junta os dois em vez de ficar só com o primeiro
+            for key, value in result.items():
+                entry["doc"].setdefault(key, value)
             # rank=0 → 1/61 ≈ 0.0164 ; rank=9 → 1/70 ≈ 0.0143
             entry["rrf_score"] += weight / (k + rank + 1)
 
@@ -129,5 +133,6 @@ class BM25Retriever:
             if scores[i] <= 0 or len(results) >= k:
                 break
             if _matches(self._corpus[i]["metadata"], filters):
-                results.append({**self._corpus[i], "score": float(scores[i])})
+                # "bm25_score" (0-∞), separado do "score" vetorial (0-1): escalas diferentes
+                results.append({**self._corpus[i], "bm25_score": float(scores[i])})
         return results

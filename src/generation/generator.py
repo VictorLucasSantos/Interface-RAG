@@ -10,6 +10,7 @@ encontrou. (Cair para "conhecimento geral" esconde falhas de retrieval e alucina
 """
 
 import re
+from time import perf_counter
 
 from src.generation.prompt_builder import build_messages
 
@@ -46,7 +47,7 @@ class RAGGenerator:
 
     def generate(self, question: str, docs: list[dict], on_text=None, history: list[dict] | None = None) -> dict:
         """
-        Retorna {"answer", "sources", "cited", "num_docs", "model", "usage", "query"}.
+        Retorna {"answer", "sources", "cited", "num_docs", "model", "usage", "query", "timings"}.
         on_text: callback opcional de streaming.
         history: trocas anteriores da conversa (ver prompt_builder.format_history).
         """
@@ -59,7 +60,19 @@ class RAGGenerator:
             question, docs, self.max_context_chars, self.reorder,
             history=history, max_history_chars=self.max_history_chars,
         )
-        response = self.llm.complete(user, system=system, max_tokens=self.max_tokens, on_text=on_text)
+        start, first_token = perf_counter(), None
+
+        def on_chunk(text):
+            nonlocal first_token
+            if first_token is None:
+                first_token = perf_counter() - start
+            on_text(text)
+
+        response = self.llm.complete(
+            user, system=system, max_tokens=self.max_tokens, on_text=on_chunk if on_text else None,
+        )
+        # llm_ttft: só a espera do LLM. O "ttft" de ponta a ponta (o que o usuário sente) é medido no pipeline
+        timings = {"generation": perf_counter() - start, "llm_ttft": first_token}
 
         if response.refused:
             answer = "O modelo recusou responder a esta pergunta."
@@ -67,9 +80,10 @@ class RAGGenerator:
             answer = response.text
             if response.truncated:
                 answer += "\n\n[resposta truncada: limite de tokens atingido]"
-        return self._result(question, answer, sources, docs, response)
+        return self._result(question, answer, sources, docs, response, timings)
 
-    def _result(self, question: str, answer: str, sources: list[dict], docs: list[dict], response=None) -> dict:
+    def _result(self, question: str, answer: str, sources: list[dict], docs: list[dict], response=None,
+                timings: dict | None = None) -> dict:
         return {
             "query": question,
             "answer": answer,
@@ -78,4 +92,6 @@ class RAGGenerator:
             "num_docs": len(docs),
             "model": response.model if response else None,
             "usage": response.usage if response else None,
+            # Sem documentos o LLM nem é chamado: geração custa zero
+            "timings": timings or {"generation": 0.0, "llm_ttft": None},
         }

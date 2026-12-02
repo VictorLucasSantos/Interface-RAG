@@ -18,6 +18,10 @@ Endpoints:
   PATCH  /api/conversations/{id}    → renomeia
   DELETE /api/conversations/{id}    → apaga
   POST   /api/ask                   → resposta em streaming (Server-Sent Events), salva na conversa
+  POST   /api/messages/{id}/rating  → 👍/👎 numa resposta (lido pelo monitor)
+
+Cada pergunta grava um trace em data/telemetry.db (tempos por etapa, tokens,
+configuração e sinais de qualidade) — é o que o monitor (monitor/server.py) mostra.
 
 Embedder e vector store são carregados UMA vez e compartilhados entre o
 Indexer e o RAGPipeline (o bge-m3 ocupa ~2 GB). Um lock serializa indexação
@@ -26,6 +30,7 @@ acesso concorrente, e o Ollama atende uma geração por vez de qualquer jeito.
 """
 
 import gc
+from contextlib import asynccontextmanager
 import json
 import os
 import queue
@@ -47,6 +52,8 @@ from pydantic import BaseModel, Field
 
 import config
 from app.conversations import ConversationStore, history_from
+from src.evaluation.metrics import answer_signals
+from src.observability.telemetry import TelemetryStore, trace_from_result
 from src.ingestion.loader import DocumentLoader
 from src.pipeline import Indexer, RAGPipeline, build_embedder, build_vector_store, collection_for
 
@@ -54,10 +61,52 @@ DOCS_DIR = ROOT / "docs"
 STATIC_DIR = Path(__file__).resolve().parent / "static"
 SUPPORTED = DocumentLoader.SUPPORTED_EXTENSIONS
 
-app = FastAPI(title="RAG")
+@asynccontextmanager
+async def lifespan(_app):
+    warm_up()  # definida mais abaixo; roda quando o servidor sobe
+    yield
+
+
+app = FastAPI(title="RAG", lifespan=lifespan)
 lock = threading.Lock()
 _state: dict = {}
 conversations = ConversationStore(config.DATA_DIR / "conversations.db")
+telemetry = TelemetryStore(config.DATA_DIR / "telemetry.db")
+
+
+def record_trace(base: dict, result: dict | None = None, **fields) -> None:
+    """
+    Grava o trace de uma pergunta. Telemetria nunca derruba uma resposta: qualquer
+    falha aqui (inclusive ao montar os campos a partir do resultado) só vai para o log.
+    """
+    try:
+        row = dict(base)
+        if result is not None:
+            trace = trace_from_result(result, answer_signals(result["answer"], result["sources"]))
+            # O resultado manda (ex.: modelo que respondeu), mas None não apaga o que já se sabe da configuração
+            row.update({k: v for k, v in trace.items() if v is not None or k not in row})
+        telemetry.record(origin="chat", **row, **fields)
+    except Exception as e:
+        print(f"  ⚠️  Falha ao gravar telemetria: {e}")
+
+
+def warm_up() -> None:
+    """
+    Carrega embedder, índice BM25 e o modelo do Ollama logo ao subir, em segundo plano:
+    sem isso a 1ª pergunta espera ~10-15 s de carregamento.
+    """
+    def run():
+        try:
+            _, pipeline = components()
+            with lock:
+                pipeline.retriever.bm25
+            if config.llm_config.backend == "ollama":
+                pipeline.generator.llm.preload()
+            print("  🔥 Modelos carregados: a 1ª pergunta já sai rápida.")
+        except Exception as e:
+            print(f"  ⚠️  Aquecimento falhou (será feito na 1ª pergunta): {e}")
+
+    threading.Thread(target=run, daemon=True).start()
 # Escolhas feitas na interface que precisam sobreviver a um reinício (embedding, chunker)
 UI_STATE = config.DATA_DIR / "ui_state.json"
 
@@ -102,6 +151,8 @@ def components() -> tuple[Indexer, RAGPipeline]:
         if not _state:
             model, strategy = current_index()
             embedder = build_embedder(model)
+            # Carrega o modelo aqui, e não na 1ª busca: assim o tempo de carga não entra no trace da 1ª pergunta
+            embedder.embed_query("aquecimento")
             store = build_vector_store(embedder, strategy)
             _state["indexer"] = Indexer(strategy=strategy, embedder=embedder, vector_store=store)
             _state["pipeline"] = RAGPipeline(embedder=embedder, vector_store=store)
@@ -451,11 +502,19 @@ def ask(q: Question):
 
     def work(emit):
         emit("conversation", {"id": conv["id"], "title": conv["title"]})
+        lc = config.llm_config
+        base = {
+            "conversation_id": conv["id"],
+            "question": question,
+            "llm_backend": lc.backend,
+            "history_turns": len(history) // 2,
+        }
         try:
             with lock:
                 pipeline.configure(use_reranker=q.rerank, use_hyde=q.hyde, multi_query=q.multi_query)
-                if config.llm_config.backend == "ollama":
-                    lc = config.llm_config
+                indexer = _state["indexer"]
+                base.update(embedding_model=indexer.embedder.model_name, chunker=indexer.strategy)
+                if lc.backend == "ollama":
                     pipeline.generator.llm.model = q.model or lc.ollama_model
                     pipeline.query_transformer.llm.model = q.model or lc.ollama_aux_model
                 reranker = pipeline.retriever.reranker
@@ -464,6 +523,8 @@ def ask(q: Question):
                     emit("status", "Carregando o reranker (na primeira vez baixa ~2,3 GB)…")
                     reranker.model
                 rc = pipeline.retriever.config
+                base.update(rerank=rc.use_reranker, hyde=rc.use_hyde, multi_query=rc.multi_query,
+                            llm_model=pipeline.generator.llm.model if lc.backend == "ollama" else lc.model)
                 steps = ["a pergunta completa a partir da conversa"] if history else []
                 if rc.multi_query:
                     steps.append(f"{rc.multi_query} variações da pergunta")
@@ -474,7 +535,8 @@ def ask(q: Question):
                 result = pipeline.ask(question, stream=lambda t: emit("token", t), history=history)
                 index_used = {"embedding_model": pipeline.embedder.model_name, "chunker": _state["indexer"].strategy}
         except Exception as e:
-            conversations.add_message(conv["id"], "assistant", str(e), {"error": True})
+            msg_id = conversations.add_message(conv["id"], "assistant", str(e), {"error": True})
+            record_trace(base, message_id=msg_id, error=str(e))
             raise
 
         by_id = {d.get("id"): d for d in result["retrieval"]["docs"]}
@@ -491,13 +553,27 @@ def ask(q: Question):
             "options": {"rerank": rc.use_reranker, "hyde": rc.use_hyde, "multi_query": rc.multi_query,
                         "history": len(history) // 2},
             "index": index_used,
+            "cache_hit": result.get("cache_hit", False),
         }
         if result["search_query"] != question:
             meta["search_query"] = result["search_query"]
-        conversations.add_message(conv["id"], "assistant", result["answer"], meta)
-        emit("done", {"answer": result["answer"], **meta})
+        msg_id = conversations.add_message(conv["id"], "assistant", result["answer"], meta)
+        record_trace(base, result, message_id=msg_id)
+        emit("done", {"answer": result["answer"], "message_id": msg_id, **meta})
 
     return sse_worker(work)
+
+
+class Rating(BaseModel):
+    rating: int | None = Field(None, ge=-1, le=1)  # 1 = 👍, -1 = 👎, 0/None = remove
+    comment: str | None = Field(None, max_length=2000)
+
+
+@app.post("/api/messages/{message_id}/rating")
+def rate_message(message_id: int, body: Rating):
+    if not conversations.rate(message_id, body.rating or None, body.comment):
+        raise HTTPException(404, "Resposta não encontrada.")
+    return {"ok": True}
 
 
 @app.get("/")

@@ -111,6 +111,7 @@ class OllamaLLM:
         num_ctx: int = 8192,
         temperature: float = 0.2,
         think: bool = False,
+        keep_alive: str | None = "30m",
     ):
         try:
             import ollama
@@ -121,7 +122,12 @@ class OllamaLLM:
         self.num_ctx = num_ctx
         self.temperature = temperature  # baixa para QA factual
         self.think = think              # raciocínio antes de responder: melhor, porém mais lento
+        self.keep_alive = keep_alive    # mantém o modelo carregado entre perguntas
         self.client = ollama.Client(host=host)
+
+    def preload(self) -> None:
+        """Carrega o modelo na memória do Ollama sem gerar nada (evita a espera na 1ª pergunta)."""
+        self.client.generate(model=self.model, prompt="", keep_alive=self.keep_alive)
 
     def complete(
         self,
@@ -142,6 +148,7 @@ class OllamaLLM:
             "messages": messages,
             "options": {"num_ctx": self.num_ctx, "temperature": self.temperature, "num_predict": max_tokens},
             "think": self.think,
+            "keep_alive": self.keep_alive,
         }
         if schema:
             kwargs["format"] = schema  # saída estruturada nativa do Ollama
@@ -197,6 +204,7 @@ def get_llm(role: str = "main"):
             num_ctx=lc.ollama_num_ctx,
             temperature=lc.ollama_temperature,
             think=lc.ollama_think if role == "main" else False,
+            keep_alive=lc.ollama_keep_alive,
         )
     if lc.backend == "anthropic":
         if role == "main":

@@ -74,6 +74,9 @@ class LLMConfig:
     ollama_temperature: float = float(os.getenv("OLLAMA_TEMPERATURE", "0.2"))
     # Raciocinar antes de responder (modelos com "thinking", ex. qwen3.5): melhor e mais lento
     ollama_think: bool = os.getenv("OLLAMA_THINK", "false").lower() == "true"
+    # Quanto tempo o Ollama mantém o modelo na memória depois da última chamada.
+    # O padrão do Ollama (5 min) faz a 1ª pergunta depois de uma pausa pagar o recarregamento.
+    ollama_keep_alive: str = os.getenv("OLLAMA_KEEP_ALIVE", "30m")
 
     # ── Anthropic ──
     model: str = os.getenv("LLM_MODEL", "claude-opus-5-5")
@@ -176,6 +179,9 @@ class RetrievalConfig:
 
     # Abaixo deste score do reranker o chunk é descartado (só com reranker)
     min_rerank_score: float = 0.0
+    # Quantos candidatos da fusão vão para o reranker. O cross-encoder no CPU é a
+    # etapa cara da busca; os melhores quase sempre já estão entre os ~20 primeiros.
+    rerank_candidates: int = 20
 
 
 @dataclass
@@ -191,6 +197,10 @@ class GenerationConfig:
     # caber em OLLAMA_NUM_CTX (~3 chars/token, com folga para as instruções).
     history_turns: int = 3
     max_history_chars: int = 3000
+    # Cache de respostas: a mesma pergunta (mesmo índice, opções e modelo) é
+    # respondida da memória por até cache_ttl_s segundos. 0 desliga. Reindexar limpa o cache.
+    cache_ttl_s: int = int(os.getenv("ANSWER_CACHE_TTL", "3600"))
+    cache_max_entries: int = 256
 
 
 # Opções dos seletores da interface web (app/server.py). Cada combinação

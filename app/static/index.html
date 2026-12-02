@@ -120,6 +120,11 @@
   .toggle:not(:has(input:checked)) select { opacity: .45; }
   .hyde ol { margin: 0; padding: 0 12px 10px 32px; color: var(--muted); font-size: 12.5px; }
   .tags { font-size: 11px; color: var(--muted); margin-top: 8px; }
+  .feedback { display: flex; align-items: center; gap: 6px; margin-top: 10px; font-size: 12px; color: var(--muted); }
+  .feedback button { background: none; border: 1px solid var(--border); border-radius: 7px; padding: 2px 8px; font-size: 13px; color: var(--muted); filter: grayscale(1); opacity: .75; }
+  .feedback button:hover { opacity: 1; filter: none; }
+  .feedback button.on { filter: none; opacity: 1; border-color: var(--accent); background: var(--accent-soft); }
+  .feedback .note { font-style: italic; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
   .hint { font-size: 11.5px; color: var(--muted); text-align: center; margin-top: 6px; }
 
   @media (max-width: 760px) {
@@ -459,7 +464,7 @@ async function openConversation(id) {
     for (const m of conv.messages) {
       if (m.role === "user") { addMsg("user", esc(m.content)); continue; }
       const msg = addMsg("bot", m.meta.error ? errorHtml(m.content) : markdown(m.content));
-      if (!m.meta.error) renderSources(msg, m.meta);
+      if (!m.meta.error) { renderSources(msg, m.meta); renderFeedback(msg, m.id, m.rating, m.rating_comment); }
     }
     setConv(id);
   } catch (e) {
@@ -534,7 +539,7 @@ function addMsg(role, html) {
 function renderSources(msg, data) {
   const { sources, hyde, queries, options } = data;
   const used = [options?.multi_query && `multi-query (${options.multi_query})`, options?.hyde && "HyDE", options?.rerank && "reranker"].filter(Boolean);
-  const tags = [data.model, options?.history && `histórico: ${options.history} troca(s)`, used.length && `busca com ${used.join(" + ")}`].filter(Boolean);
+  const tags = [data.cache_hit && "⚡ resposta do cache", data.model, options?.history && `histórico: ${options.history} troca(s)`, used.length && `busca com ${used.join(" + ")}`].filter(Boolean);
   if (tags.length) msg.insertAdjacentHTML("beforeend", `<div class="tags">${esc(tags.join(" · "))}</div>`);
   if (data.search_query) msg.insertAdjacentHTML("beforeend", `<div class="tags" title="A pergunta foi reescrita com base na conversa antes da busca">🔎 buscou por: “${esc(data.search_query)}”</div>`);
   if (queries?.length) msg.insertAdjacentHTML("beforeend", `<details class="hyde"><summary>Variações da pergunta usadas na busca (multi-query)</summary><ol>${queries.map(q => `<li>${esc(q)}</li>`).join("")}</ol></details>`);
@@ -548,6 +553,41 @@ function renderSources(msg, data) {
     </details>`).join("");
   msg.appendChild(box);
 }
+
+function renderFeedback(msg, messageId, rating = null, comment = null) {
+  if (!messageId) return;
+  const box = document.createElement("div");
+  box.className = "feedback"; box.dataset.id = messageId;
+  box.innerHTML = `<span>Esta resposta ajudou?</span>
+    <button data-r="1" title="Resposta boa">👍</button>
+    <button data-r="-1" title="Resposta ruim (dá para dizer o porquê)">👎</button>
+    <span class="note"></span>`;
+  msg.appendChild(box);
+  showRating(box, rating, comment);
+}
+
+function showRating(box, rating, comment) {
+  box.dataset.rating = rating ?? "";
+  box.querySelectorAll("button").forEach(b => b.classList.toggle("on", +b.dataset.r === rating));
+  box.querySelector(".note").textContent = comment ? `“${comment}”` : "";
+  box.querySelector(".note").title = comment || "";
+}
+
+$("#chat").addEventListener("click", async e => {
+  const b = e.target.closest(".feedback button"); if (!b) return;
+  const box = b.closest(".feedback"), clicked = +b.dataset.r;
+  // Clicar de novo no mesmo botão remove a avaliação
+  const rating = +box.dataset.rating === clicked ? null : clicked;
+  let comment = null;
+  if (rating === -1) {
+    comment = prompt("O que estava errado? (opcional — ajuda a achar o problema no monitor)", "");
+    if (comment === null) return;
+  }
+  try {
+    await api(`/api/messages/${box.dataset.id}/rating`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ rating, comment }) });
+    showRating(box, rating, comment);
+  } catch (err) { toast(`Não consegui salvar a avaliação: ${err.message}`, true); }
+});
 
 $("#chat").addEventListener("click", e => {
   const c = e.target.closest(".bubble .cite"); if (!c) return;
@@ -570,7 +610,7 @@ async function ask(question) {
       conversation: c => { if (c.id !== currentConv) { setConv(c.id); loadConversations(); } },
       token: t => { text += t; bubble.innerHTML = markdown(text); bubble.classList.add("cursor"); follow(); },
       status: s => { if (!text) bubble.innerHTML = `<span class="thinking">${esc(s)}</span>`; },
-      done: d => { bubble.classList.remove("cursor"); bubble.innerHTML = markdown(d.answer); renderSources(msg, d); follow(); },
+      done: d => { bubble.classList.remove("cursor"); bubble.innerHTML = markdown(d.answer); renderSources(msg, d); renderFeedback(msg, d.message_id); follow(); },
       error: err => { throw new Error(err); },
     });
   } catch (e) {

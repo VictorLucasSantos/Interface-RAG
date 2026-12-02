@@ -33,6 +33,12 @@ CREATE TABLE IF NOT EXISTS messages (
 );
 CREATE INDEX IF NOT EXISTS idx_messages_conversation ON messages(conversation_id, id);
 """
+# Colunas adicionadas depois da primeira versão: bancos antigos são migrados no início
+RATING_COLUMNS = {
+    "rating": "INTEGER",          # 1 = 👍, -1 = 👎, NULL = sem avaliação
+    "rating_comment": "TEXT",
+    "rated_at": "TEXT",
+}
 
 
 def _now() -> str:
@@ -66,6 +72,10 @@ class ConversationStore:
         self.path.parent.mkdir(parents=True, exist_ok=True)
         with closing(self._connect()) as db, db:
             db.executescript(SCHEMA)
+            existing = {r[1] for r in db.execute("PRAGMA table_info(messages)")}
+            for name, kind in RATING_COLUMNS.items():
+                if name not in existing:
+                    db.execute(f"ALTER TABLE messages ADD COLUMN {name} {kind}")
 
     def _connect(self) -> sqlite3.Connection:
         db = sqlite3.connect(self.path)
@@ -95,20 +105,32 @@ class ConversationStore:
             if not conv:
                 return None
             rows = db.execute(
-                "SELECT role, content, meta, created_at FROM messages WHERE conversation_id = ? ORDER BY id",
+                "SELECT id, role, content, meta, created_at, rating, rating_comment"
+                " FROM messages WHERE conversation_id = ? ORDER BY id",
                 (conv_id,),
             ).fetchall()
         messages = [{**dict(r), "meta": json.loads(r["meta"]) if r["meta"] else {}} for r in rows]
         return {**dict(conv), "messages": messages}
 
-    def add_message(self, conv_id: str, role: str, content: str, meta: dict | None = None) -> None:
+    def add_message(self, conv_id: str, role: str, content: str, meta: dict | None = None) -> int:
+        """Grava a mensagem e devolve o id dela (usado para ligar avaliação e telemetria)."""
         now = _now()
         with closing(self._connect()) as db, db:
-            db.execute(
+            msg_id = db.execute(
                 "INSERT INTO messages (conversation_id, role, content, meta, created_at) VALUES (?, ?, ?, ?, ?)",
                 (conv_id, role, content, json.dumps(meta, ensure_ascii=False) if meta else None, now),
-            )
+            ).lastrowid
             db.execute("UPDATE conversations SET updated_at = ? WHERE id = ?", (now, conv_id))
+        return msg_id
+
+    def rate(self, message_id: int, rating: int | None, comment: str | None = None) -> bool:
+        """Avalia uma resposta do assistente: 1 (👍), -1 (👎) ou None (remove a avaliação)."""
+        with closing(self._connect()) as db, db:
+            cur = db.execute(
+                "UPDATE messages SET rating = ?, rating_comment = ?, rated_at = ? WHERE id = ? AND role = 'assistant'",
+                (rating, (comment or "").strip() or None if rating else None, _now() if rating else None, message_id),
+            )
+        return cur.rowcount > 0
 
     def rename(self, conv_id: str, title: str) -> bool:
         with closing(self._connect()) as db, db:

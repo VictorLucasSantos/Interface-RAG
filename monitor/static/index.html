@@ -1,0 +1,671 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>RAG Monitor</title>
+<style>
+  :root {
+    color-scheme: light;
+    --bg: #f6f6f4; --panel: #fcfcfb; --text: #0b0b0b; --muted: #52514e; --faint: #8a8984; --border: #e3e2dd;
+    --grid: #ecebe7; --accent: #2f6f5e; --accent-soft: #e4efeb; --hover: #f0efec;
+    /* Paleta categórica validada (ordem fixa, nunca reciclada) */
+    --s1: #2a78d6; --s2: #eb6834; --s3: #1baf7a; --s4: #eda100; --s5: #e87ba4; --s6: #008300; --s7: #6250d6; --s8: #e34948;
+    /* Status: sempre com ícone + rótulo, nunca só cor */
+    --good: #0ca30c; --good-text: #006300; --warning: #fab219; --serious: #ec835a; --critical: #d03b3b;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root:not([data-theme="light"]) {
+      color-scheme: dark;
+      --bg: #121211; --panel: #1a1a19; --text: #f0efec; --muted: #c3c2b7; --faint: #8f8e87; --border: #2f2f2d;
+      --grid: #262624; --accent: #6fb9a3; --accent-soft: #233630; --hover: #232322;
+      --s1: #3987e5; --s2: #d95926; --s3: #199e70; --s4: #c98500; --s5: #d55181; --s6: #0ca30c; --s7: #9085e9; --s8: #e66767;
+      --good-text: #4cc94c;
+    }
+  }
+  :root[data-theme="dark"] {
+    color-scheme: dark;
+    --bg: #121211; --panel: #1a1a19; --text: #f0efec; --muted: #c3c2b7; --faint: #8f8e87; --border: #2f2f2d;
+    --grid: #262624; --accent: #6fb9a3; --accent-soft: #233630; --hover: #232322;
+    --s1: #3987e5; --s2: #d95926; --s3: #199e70; --s4: #c98500; --s5: #d55181; --s6: #0ca30c; --s7: #9085e9; --s8: #e66767;
+    --good-text: #4cc94c;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--text); font: 14px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif; }
+  button, select, input { font: inherit; color: inherit; }
+  header { position: sticky; top: 0; z-index: 5; background: var(--panel); border-bottom: 1px solid var(--border); }
+  .bar { max-width: 1280px; margin: 0 auto; padding: 12px 24px 0; display: flex; align-items: center; gap: 16px; flex-wrap: wrap; }
+  h1 { font-size: 17px; margin: 0; }
+  h1 small { font-weight: 400; color: var(--muted); font-size: 12.5px; margin-left: 6px; }
+  .spacer { flex: 1; }
+  .seg { display: inline-flex; background: var(--bg); border-radius: 8px; padding: 3px; gap: 2px; }
+  .seg button { border: none; background: none; padding: 4px 10px; border-radius: 6px; color: var(--muted); cursor: pointer; font-size: 13px; }
+  .seg button.on { background: var(--panel); color: var(--text); box-shadow: 0 1px 2px rgba(0,0,0,.12); }
+  .btn { background: var(--accent); color: #fff; border: none; border-radius: 8px; padding: 6px 14px; cursor: pointer; }
+  .btn:disabled { opacity: .5; cursor: default; }
+  .btn.ghost { background: none; color: var(--accent); border: 1px solid var(--border); }
+  .btn.danger { background: none; color: var(--critical); border: 1px solid var(--border); }
+  nav { max-width: 1280px; margin: 0 auto; padding: 0 24px; display: flex; gap: 4px; overflow-x: auto; }
+  nav button { background: none; border: none; border-bottom: 2px solid transparent; padding: 10px 12px; color: var(--muted); cursor: pointer; white-space: nowrap; }
+  nav button.on { color: var(--text); border-color: var(--accent); }
+  main { max-width: 1280px; margin: 0 auto; padding: 20px 24px 60px; }
+  .view { display: none; } .view.on { display: block; }
+  .muted { color: var(--muted); } .faint { color: var(--faint); }
+  h2 { font-size: 15px; margin: 26px 0 10px; }
+  h2:first-child { margin-top: 0; }
+  .card { background: var(--panel); border: 1px solid var(--border); border-radius: 12px; padding: 16px; }
+  .card h3 { font-size: 13.5px; margin: 0 0 2px; }
+  .card .sub { font-size: 12px; color: var(--muted); margin-bottom: 10px; }
+  .grid { display: grid; gap: 12px; }
+  .kpis { grid-template-columns: repeat(auto-fill, minmax(190px, 1fr)); }
+  .two { grid-template-columns: repeat(auto-fit, minmax(380px, 1fr)); }
+  .kpi .label { font-size: 12.5px; color: var(--muted); }
+  .kpi .value { font-size: 26px; font-weight: 600; font-variant-numeric: tabular-nums; margin: 2px 0; letter-spacing: -.01em; }
+  .kpi .detail { font-size: 12px; color: var(--muted); }
+  .status { display: inline-flex; align-items: center; gap: 4px; font-size: 11.5px; font-weight: 600; padding: 1px 7px 1px 5px; border-radius: 99px; border: 1px solid currentColor; }
+  .status i { font-style: normal; width: 14px; height: 14px; border-radius: 50%; display: inline-grid; place-items: center; font-size: 9.5px; color: #fff; }
+  .status.good { color: var(--good-text); } .status.good i { background: var(--good); }
+  .status.warning { color: var(--text); } .status.warning i { background: var(--warning); color: #000; }
+  .status.serious { color: var(--text); } .status.serious i { background: var(--serious); color: #000; }
+  .status.critical { color: var(--critical); } .status.critical i { background: var(--critical); }
+  .chart { position: relative; width: 100%; }
+  .chart svg { display: block; width: 100%; overflow: visible; }
+  .chart text { fill: var(--muted); font-size: 11px; font-variant-numeric: tabular-nums; }
+  .legend { display: flex; flex-wrap: wrap; gap: 6px 14px; font-size: 12px; color: var(--muted); margin-top: 8px; }
+  .legend span { display: inline-flex; align-items: center; gap: 6px; }
+  .legend b { width: 10px; height: 10px; border-radius: 3px; display: inline-block; }
+  .tip { position: absolute; pointer-events: none; background: var(--panel); border: 1px solid var(--border); border-radius: 8px; padding: 7px 10px; font-size: 12px; box-shadow: 0 4px 16px rgba(0,0,0,.14); white-space: nowrap; z-index: 3; display: none; }
+  .tip .t { font-weight: 600; margin-bottom: 3px; }
+  .tip .row { display: flex; align-items: center; gap: 6px; }
+  .tip .row b { width: 8px; height: 8px; border-radius: 2px; }
+  .tip .row em { font-style: normal; margin-left: auto; padding-left: 14px; font-variant-numeric: tabular-nums; font-weight: 600; }
+  table { width: 100%; border-collapse: collapse; font-size: 13px; }
+  th { text-align: left; font-weight: 500; color: var(--muted); font-size: 12px; padding: 6px 8px; border-bottom: 1px solid var(--border); white-space: nowrap; }
+  td { padding: 7px 8px; border-bottom: 1px solid var(--grid); vertical-align: top; }
+  td.num, th.num { text-align: right; font-variant-numeric: tabular-nums; }
+  tr.click { cursor: pointer; } tr.click:hover td { background: var(--hover); } tr.sel td { background: var(--accent-soft); }
+  .scroll { overflow-x: auto; }
+  .chip { display: inline-block; font-size: 11px; padding: 0 6px; border-radius: 5px; background: var(--bg); color: var(--muted); border: 1px solid var(--border); margin: 1px 2px 1px 0; white-space: nowrap; }
+  .chips { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 12px; }
+  .chips button { border: 1px solid var(--border); background: var(--panel); border-radius: 99px; padding: 3px 11px; cursor: pointer; font-size: 12.5px; color: var(--muted); }
+  .chips button.on { background: var(--accent-soft); border-color: var(--accent); color: var(--text); }
+  .empty { padding: 28px; text-align: center; color: var(--muted); }
+  .q { max-width: 420px; }
+  .form { display: grid; grid-template-columns: repeat(auto-fill, minmax(200px, 1fr)); gap: 10px 14px; align-items: end; }
+  .form label { display: flex; flex-direction: column; gap: 4px; font-size: 12px; color: var(--muted); }
+  .form select, .form input[type=text] { background: var(--bg); border: 1px solid var(--border); border-radius: 7px; padding: 5px 8px; color: var(--text); }
+  .form .check { flex-direction: row; align-items: center; gap: 7px; color: var(--text); font-size: 13px; }
+  .progress { height: 8px; background: var(--bg); border-radius: 99px; overflow: hidden; margin: 10px 0 6px; }
+  .progress div { height: 100%; background: var(--s1); border-radius: 99px; transition: width .3s; }
+  pre.log { background: var(--bg); border-radius: 8px; padding: 10px; font-size: 11.5px; max-height: 180px; overflow: auto; margin: 8px 0 0; white-space: pre-wrap; }
+  .detail-panel { margin-top: 14px; }
+  .answer { white-space: pre-wrap; background: var(--bg); border-radius: 8px; padding: 10px 12px; font-size: 13px; max-height: 320px; overflow: auto; }
+  .kv { display: grid; grid-template-columns: max-content 1fr; gap: 4px 14px; font-size: 13px; }
+  .kv dt { color: var(--muted); } .kv dd { margin: 0; }
+  .ok { color: var(--good-text); } .bad { color: var(--critical); }
+  .note { font-size: 12px; color: var(--muted); margin-top: 8px; }
+  details summary { cursor: pointer; color: var(--muted); font-size: 12.5px; }
+  @media (max-width: 640px) {
+    .bar, nav, main { padding-left: 16px; padding-right: 16px; }
+    .two { grid-template-columns: 1fr; }
+  }
+</style>
+</head>
+<body>
+<header>
+  <div class="bar">
+    <h1>📈 RAG Monitor<small>qualidade e desempenho do RAG</small></h1>
+    <span class="spacer"></span>
+    <div class="seg" id="period" title="Período analisado">
+      <button data-days="1">24 h</button><button data-days="7" class="on">7 dias</button><button data-days="30">30 dias</button><button data-days="0">Tudo</button>
+    </div>
+    <button class="btn ghost" id="refresh" title="Recarrega os dados (a visão geral também atualiza sozinha a cada 30 s)">↻ Atualizar</button>
+  </div>
+  <nav id="tabs">
+    <button data-view="overview" class="on">Visão geral</button>
+    <button data-view="ranking">Ranking</button>
+    <button data-view="bench">Benchmarks</button>
+    <button data-view="traces">Perguntas</button>
+    <button data-view="system">Sistema</button>
+  </nav>
+</header>
+
+<main>
+  <!-- ── Visão geral ─────────────────────────────────────── -->
+  <section class="view on" id="view-overview">
+    <div class="grid kpis" id="kpis"></div>
+    <div class="grid two" style="margin-top:12px">
+      <div class="card"><h3>Perguntas por dia</h3><div class="sub">Passe o mouse para ver erros, “não encontrei” e avaliações do dia</div><div class="chart" id="ch-daily"></div></div>
+      <div class="card"><h3>Latência total por dia</h3><div class="sub">Segundos da pergunta até o fim da resposta</div><div class="chart" id="ch-latency"></div></div>
+    </div>
+    <div class="card" style="margin-top:12px">
+      <h3>Onde o tempo vai</h3><div class="sub" id="stages-sub">Tempo médio por etapa numa pergunta</div>
+      <div class="chart" id="ch-stages"></div>
+      <details style="margin-top:10px"><summary>Ver em tabela</summary><div class="scroll"><table id="stages-table"></table></div></details>
+    </div>
+  </section>
+
+  <!-- ── Ranking ─────────────────────────────────────────── -->
+  <section class="view" id="view-ranking">
+    <h2>Configurações em uso no chat</h2>
+    <p class="muted" style="margin-top:-4px">Cada linha é uma combinação de modelo, índice e opções de busca usada no período. A ordem segue a satisfação (👍 / avaliações); sem avaliações, a taxa de respostas com citação.</p>
+    <div class="card scroll"><table id="ranking-table"></table></div>
+    <h2>Melhores execuções do benchmark</h2>
+    <div class="card scroll"><table id="bench-ranking-table"></table></div>
+  </section>
+
+  <!-- ── Benchmarks ──────────────────────────────────────── -->
+  <section class="view" id="view-bench">
+    <div class="card">
+      <h3>Rodar benchmark</h3>
+      <div class="sub" id="bench-sub">Mede a busca (e, opcionalmente, as respostas) contra o golden set.</div>
+      <div class="form">
+        <label>Nome da execução<input type="text" id="b-label" maxlength="60" placeholder="ex.: reranker ligado"></label>
+        <label>Base avaliada<select id="b-index"><option value="bench">Índice do benchmark (examples/)</option><option value="main">Base do chat (docs/)</option></select></label>
+        <label>Embedding<select id="b-emb"></select></label>
+        <label>Chunker<select id="b-chunk"></select></label>
+        <label>Modelo (geração)<select id="b-model"></select></label>
+        <label>Multi-query<select id="b-mq"><option value="0">desligado</option><option>2</option><option>3</option><option>4</option></select></label>
+        <label class="check"><input type="checkbox" id="b-rerank"> Reranker</label>
+        <label class="check"><input type="checkbox" id="b-hyde"> HyDE</label>
+        <label class="check" title="Gera as respostas e um LLM juiz avalia fidelidade, relevância e correção. Bem mais lento."><input type="checkbox" id="b-gen"> Gerar respostas + juiz</label>
+      </div>
+      <div style="display:flex;gap:8px;margin-top:14px;align-items:center;flex-wrap:wrap">
+        <button class="btn" id="b-run">▶ Rodar</button>
+        <button class="btn danger" id="b-cancel" hidden>■ Interromper</button>
+        <span class="muted" id="b-status"></span>
+      </div>
+      <div id="b-progress" hidden>
+        <div class="progress"><div id="b-bar" style="width:0"></div></div>
+        <div class="muted" id="b-current"></div>
+        <details><summary>Log</summary><pre class="log" id="b-log"></pre></details>
+      </div>
+    </div>
+    <div class="card" style="margin-top:12px">
+      <h3>Nota de qualidade por execução</h3><div class="sub">0 a 100 — média ponderada das métricas medidas (veja EXPLICACAO.md)</div>
+      <div class="chart" id="ch-bench"></div>
+    </div>
+    <h2>Execuções <span class="faint" style="font-weight:400;font-size:12.5px">— clique numa linha para ver pergunta por pergunta</span></h2>
+    <div class="card scroll"><table id="bench-table"></table></div>
+    <div class="card detail-panel" id="bench-detail" hidden></div>
+  </section>
+
+  <!-- ── Perguntas ───────────────────────────────────────── -->
+  <section class="view" id="view-traces">
+    <div class="chips" id="trace-filters">
+      <button data-f="all" class="on">Todas</button><button data-f="down">👎 Ruins</button><button data-f="up">👍 Boas</button>
+      <button data-f="not_found">Não encontrei</button><button data-f="no_citation">Sem citação</button>
+      <button data-f="invalid_citation">Citação inválida</button><button data-f="error">Erros</button><button data-f="slow">Mais lentas</button>
+    </div>
+    <div class="card scroll"><table id="traces-table"></table></div>
+    <div class="card detail-panel" id="trace-detail" hidden></div>
+  </section>
+
+  <!-- ── Sistema ─────────────────────────────────────────── -->
+  <section class="view" id="view-system">
+    <div class="grid two" id="system"></div>
+  </section>
+</main>
+
+<script>
+const $ = s => document.querySelector(s);
+const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+const pct = (v, d = 0) => v == null ? "—" : `${(v * 100).toFixed(d)}%`;
+const secs = v => v == null ? "—" : v === 0 ? "0" : v < 1 ? `${Math.round(v * 1000)} ms` : `${v.toFixed(v < 10 ? 1 : 0)} s`;
+const num = (v, d = 2) => v == null ? "—" : (+v).toFixed(d);
+const css = name => getComputedStyle(document.documentElement).getPropertyValue(name).trim();
+let days = 7, view = "overview";
+
+async function api(path, opts) {
+  const r = await fetch(path, opts);
+  if (!r.ok) { let d = r.statusText; try { d = (await r.json()).detail || d; } catch {} throw new Error(d); }
+  return r.json();
+}
+// days=0 = sem corte de data ("Tudo"); vazio daria erro de validação no servidor
+const q = () => `days=${days || 0}`;
+const when = iso => new Date(iso).toLocaleString("pt-BR", { day: "2-digit", month: "short", hour: "2-digit", minute: "2-digit" });
+
+function status(kind, label) {
+  const icon = { good: "✓", warning: "!", serious: "▲", critical: "✕" }[kind];
+  return `<span class="status ${kind}"><i>${icon}</i>${esc(label)}</span>`;
+}
+
+// ── Gráficos (SVG à mão: funciona offline) ─────────────────────
+function tipFor(el) {
+  let t = el.querySelector(".tip");
+  if (!t) { t = document.createElement("div"); t.className = "tip"; el.appendChild(t); }
+  return t;
+}
+function placeTip(el, tip, x, y) {
+  tip.style.display = "block";
+  const w = tip.offsetWidth, h = tip.offsetHeight, W = el.clientWidth;
+  tip.style.left = `${Math.min(Math.max(x - w / 2, 0), W - w)}px`;
+  tip.style.top = `${Math.max(y - h - 12, -8)}px`;
+}
+function niceMax(v) {
+  if (!v || v <= 0) return 1;
+  const p = 10 ** Math.floor(Math.log10(v)), n = v / p;
+  return (n <= 1 ? 1 : n <= 2 ? 2 : n <= 2.5 ? 2.5 : n <= 5 ? 5 : 10) * p;
+}
+function axisY(max, H, top, left, W, fmt, steps = 4) {
+  let s = "";
+  for (let i = 0; i <= steps; i++) {
+    const v = max * i / steps, y = top + H - H * i / steps;
+    s += `<line x1="${left}" x2="${W}" y1="${y}" y2="${y}" stroke="var(--grid)" stroke-width="1"/>`;
+    s += `<text x="${left - 6}" y="${y + 3.5}" text-anchor="end">${fmt(v)}</text>`;
+  }
+  return s;
+}
+const shortDay = d => { const [, m, dd] = d.split("-"); return `${dd}/${m}`; };
+
+// Barras verticais, uma série. items: [{label, value, tip}]
+function barChart(el, items, { fmt = v => v, color = "var(--s1)", height = 200, xLabel = i => i.label, integer = false, max: fixedMax } = {}) {
+  el.innerHTML = "";
+  if (!items.length) { el.innerHTML = `<div class="empty">Sem dados no período.</div>`; return; }
+  const W = el.clientWidth || 600, left = 40, top = 8, bottom = 22, H = height - top - bottom;
+  const peak = Math.max(...items.map(i => i.value));
+  // Contagens: marcas inteiras (até 4), nunca "0, 1, 1, 2, 2"
+  const steps = integer ? Math.max(1, Math.min(4, Math.ceil(peak))) : 4;
+  const max = fixedMax ?? (integer ? Math.max(steps, Math.ceil(peak / steps) * steps) : niceMax(peak));
+  const slot = (W - left) / items.length, bw = Math.max(Math.min(slot - 2, 42), 2);
+  const every = Math.ceil(items.length / Math.max(1, Math.floor((W - left) / 56)));
+  let s = axisY(max, H, top, left, W, fmt, steps);
+  items.forEach((it, i) => {
+    const h = max ? H * it.value / max : 0, x = left + slot * i + (slot - bw) / 2, y = top + H - h, r = Math.min(4, bw / 2, h);
+    if (h > 0) s += `<path d="M${x},${top + H} V${y + r} q0,-${r} ${r},-${r} H${x + bw - r} q${r},0 ${r},${r} V${top + H} Z" fill="${color}"/>`;
+    if (i % every === 0) s += `<text x="${x + bw / 2}" y="${height - 6}" text-anchor="middle">${esc(xLabel(it))}</text>`;
+    s += `<rect class="hit" data-i="${i}" x="${left + slot * i}" y="${top}" width="${slot}" height="${H}" fill="transparent"/>`;
+  });
+  s += `<line x1="${left}" x2="${W}" y1="${top + H}" y2="${top + H}" stroke="var(--border)"/>`;
+  el.innerHTML = `<svg height="${height}" viewBox="0 0 ${W} ${height}" role="img">${s}</svg>`;
+  const tip = tipFor(el);
+  el.querySelectorAll(".hit").forEach(r => {
+    r.addEventListener("mousemove", () => {
+      const it = items[+r.dataset.i];
+      tip.innerHTML = it.tip;
+      placeTip(el, tip, left + slot * (+r.dataset.i) + slot / 2, top + H - (max ? H * it.value / max : 0));
+    });
+    r.addEventListener("mouseleave", () => tip.style.display = "none");
+  });
+}
+
+// Linhas, mesma unidade (um eixo só). series: [{name, color, values:[...]}], labels: [...]
+function lineChart(el, labels, series, { fmt = v => v, height = 200, xLabel = l => l } = {}) {
+  el.innerHTML = "";
+  if (!labels.length) { el.innerHTML = `<div class="empty">Sem dados no período.</div>`; return; }
+  const W = el.clientWidth || 600, left = 44, right = 44, top = 8, bottom = 22, H = height - top - bottom;
+  const all = series.flatMap(s => s.values).filter(v => v != null);
+  const max = niceMax(Math.max(...all, 0));
+  const x = i => labels.length === 1 ? left + (W - left - right) / 2 : left + (W - left - right) * i / (labels.length - 1);
+  const y = v => top + H - H * v / max;
+  const every = Math.ceil(labels.length / Math.max(1, Math.floor((W - left - right) / 56)));
+  let s = axisY(max, H, top, left, W - right, fmt);
+  labels.forEach((l, i) => { if (i % every === 0) s += `<text x="${x(i)}" y="${height - 6}" text-anchor="middle">${esc(xLabel(l))}</text>`; });
+  const ends = [];
+  for (const ser of series) {
+    const pts = ser.values.map((v, i) => v == null ? null : [x(i), y(v)]);
+    let d = "", pen = false;
+    pts.forEach(p => { if (!p) { pen = false; return; } d += `${pen ? "L" : "M"}${p[0]},${p[1]} `; pen = true; });
+    s += `<path d="${d}" fill="none" stroke="${ser.color}" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>`;
+    if (labels.length === 1 || pts.filter(Boolean).length === 1) pts.forEach(p => { if (p) s += `<circle cx="${p[0]}" cy="${p[1]}" r="4" fill="${ser.color}" stroke="var(--panel)" stroke-width="2"/>`; });
+    // Rótulo direto no fim da linha (identidade não depende só da cor)
+    const last = [...pts].reverse().find(Boolean);
+    if (last) ends.push({ x: last[0], y: last[1], name: ser.name });
+  }
+  ends.sort((a, b) => a.y - b.y);
+  ends.forEach((e, i) => { if (i && e.y - ends[i - 1].y < 13) e.y = ends[i - 1].y + 13; });
+  ends.forEach(e => { s += `<text x="${e.x + 8}" y="${e.y + 4}" style="fill:var(--text);font-weight:600">${esc(e.name)}</text>`; });
+  s += `<line class="cross" x1="0" x2="0" y1="${top}" y2="${top + H}" stroke="var(--faint)" stroke-dasharray="3 3" visibility="hidden"/>`;
+  s += `<g class="dots"></g><rect class="hit" x="${left}" y="${top}" width="${W - left - right}" height="${H}" fill="transparent"/>`;
+  el.innerHTML = `<svg height="${height}" viewBox="0 0 ${W} ${height}" role="img">${s}</svg>`;
+  const svg = el.querySelector("svg"), hit = el.querySelector(".hit"), cross = el.querySelector(".cross"), dots = el.querySelector(".dots"), tip = tipFor(el);
+  hit.addEventListener("mousemove", e => {
+    const bx = svg.getBoundingClientRect(), mx = (e.clientX - bx.left) * W / bx.width;
+    const i = labels.length === 1 ? 0 : Math.round((mx - left) / ((W - left - right) / (labels.length - 1)));
+    const cx = x(Math.max(0, Math.min(labels.length - 1, i))), ii = Math.max(0, Math.min(labels.length - 1, i));
+    cross.setAttribute("x1", cx); cross.setAttribute("x2", cx); cross.setAttribute("visibility", "visible");
+    dots.innerHTML = series.map(s => s.values[ii] == null ? "" : `<circle cx="${cx}" cy="${y(s.values[ii])}" r="4.5" fill="${s.color}" stroke="var(--panel)" stroke-width="2"/>`).join("");
+    tip.innerHTML = `<div class="t">${esc(xLabel(labels[ii]))}</div>` + series.map(s => `<div class="row"><b style="background:${s.color}"></b>${esc(s.name)}<em>${s.values[ii] == null ? "—" : fmt(s.values[ii])}</em></div>`).join("");
+    placeTip(el, tip, cx, top + 10);
+  });
+  hit.addEventListener("mouseleave", () => { cross.setAttribute("visibility", "hidden"); dots.innerHTML = ""; tip.style.display = "none"; });
+}
+
+// Barra horizontal empilhada (partes de um todo). segs: [{name, value, color}]
+function stackedBar(el, segs, { fmt = v => v, height = 34 } = {}) {
+  el.innerHTML = "";
+  const total = segs.reduce((a, s) => a + s.value, 0);
+  if (!total) { el.innerHTML = `<div class="empty">Sem dados no período.</div>`; return; }
+  const W = el.clientWidth || 600, gap = 2;
+  const visible = segs.filter(s => s.value > 0);
+  const usable = W - gap * (visible.length - 1);
+  let x = 0, s = "";
+  visible.forEach((seg, i) => {
+    const w = Math.max(usable * seg.value / total, 1.5);
+    const r = Math.min(4, w / 2);
+    // Cantos arredondados só nas pontas do conjunto
+    const rl = i === 0 ? r : 0, rr = i === visible.length - 1 ? r : 0;
+    s += `<path data-i="${segs.indexOf(seg)}" class="seg-p" d="M${x + rl},0 H${x + w - rr} q${rr},0 ${rr},${rr} V${height - rr} q0,${rr} -${rr},${rr} H${x + rl} q-${rl},0 -${rl},-${rl} V${rl} q0,-${rl} ${rl},-${rl} Z" fill="${seg.color}"/>`;
+    if (w > 54) s += `<text x="${x + w / 2}" y="${height / 2 + 4}" text-anchor="middle" style="fill:#fff;font-weight:600;pointer-events:none">${esc(fmt(seg.value))}</text>`;
+    x += w + gap;
+  });
+  el.innerHTML = `<svg height="${height}" viewBox="0 0 ${W} ${height}" role="img">${s}</svg>
+    <div class="legend">${segs.map(sg => `<span><b style="background:${sg.color}"></b>${esc(sg.name)} <span class="faint">${fmt(sg.value)}</span></span>`).join("")}</div>`;
+  const tip = tipFor(el);
+  el.querySelectorAll(".seg-p").forEach(p => {
+    p.addEventListener("mousemove", e => {
+      const sg = segs[+p.dataset.i], bx = el.getBoundingClientRect();
+      tip.innerHTML = `<div class="row"><b style="background:${sg.color}"></b>${esc(sg.name)}<em>${fmt(sg.value)} · ${pct(sg.value / total)}</em></div>`;
+      placeTip(el, tip, e.clientX - bx.left, 0);
+    });
+    p.addEventListener("mouseleave", () => tip.style.display = "none");
+  });
+}
+
+// ── Visão geral ────────────────────────────────────────────────
+const STAGES = [
+  ["condense", "Reformular pela conversa", "var(--s1)"],
+  ["expansion", "Multi-query / HyDE", "var(--s2)"],
+  ["dense", "Busca vetorial", "var(--s3)"],
+  ["bm25", "BM25 + fusão", "var(--s4)"],
+  ["rerank", "Reranker", "var(--s5)"],
+  ["parent", "Parent-child", "var(--s6)"],
+  ["generation", "Geração (LLM)", "var(--s7)"],
+];
+// A fusão RRF é instantânea perto das outras etapas: entra somada ao BM25 ("BM25 + fusão")
+const stageValue = (stages, k) => (stages[k] || 0) + (k === "bm25" ? stages.fusion || 0 : 0);
+let overviewData = null;
+
+function kpi(label, value, detail = "", badge = "") {
+  return `<div class="card kpi"><div class="label">${label}</div><div class="value">${value}</div><div class="detail">${badge} ${detail}</div></div>`;
+}
+
+async function loadOverview() {
+  const d = overviewData = await api(`/api/overview?${q()}`);
+  const s = d.summary;
+  if (!s.questions) {
+    $("#kpis").innerHTML = `<div class="card empty" style="grid-column:1/-1">Nenhuma pergunta registrada ${days ? "neste período" : "ainda"}.<br>
+      Faça perguntas no chat (<a href="http://127.0.0.1:8765" target="_blank">127.0.0.1:8765</a>) — cada uma aparece aqui com tempos, citações e a sua avaliação 👍/👎.</div>`;
+  } else {
+    const sat = s.satisfaction;
+    // Com menos de 5 avaliações, uma única 👎 viraria "ruim": sem selo até ter amostra
+    const satBadge = sat == null ? "" : s.rated < 5 ? `<span class="faint">poucas avaliações ·</span>`
+      : sat >= .8 ? status("good", "bom") : sat >= .6 ? status("warning", "atenção") : status("critical", "ruim");
+    const errBadge = s.error_rate <= .01 ? status("good", "ok") : s.error_rate <= .05 ? status("warning", "atenção") : status("critical", "alto");
+    const invBadge = s.invalid_citation_rate == null ? "" : !s.invalid_citation_rate ? status("good", "nenhuma") : status("warning", "investigar");
+    $("#kpis").innerHTML = [
+      kpi("Perguntas", s.questions, `${s.rated} avaliada(s)`),
+      kpi("Satisfação", pct(sat), `👍 ${s.up} · 👎 ${s.down}`, satBadge),
+      kpi("Respostas com citação", pct(s.citation_rate), "entre as que responderam"),
+      kpi("“Não encontrei”", pct(s.not_found_rate), "pode ser certo: pergunta fora da base"),
+      kpi("Citação inválida", pct(s.invalid_citation_rate), "[n] que não existe no prompt", invBadge),
+      kpi("Erros", pct(s.error_rate, 1), `${s.errors} pergunta(s)`, errBadge),
+      kpi("Latência p50 / p95", `${secs(s.latency_p50)}`, `p95 ${secs(s.latency_p95)}`),
+      kpi("1º token p50", secs(s.ttft_p50), `p95 ${secs(s.ttft_p95)} · tempo até começar a aparecer`),
+      kpi("Respostas do cache", pct(s.cache_hit_rate), "mesma pergunta repetida: sem busca nem LLM"),
+    ].join("");
+  }
+  drawOverview();
+}
+
+function drawOverview() {
+  const d = overviewData; if (!d) return;
+  barChart($("#ch-daily"), d.daily.map(r => ({
+    label: r.day, value: r.questions,
+    tip: `<div class="t">${shortDay(r.day)}</div><div class="row">Perguntas<em>${r.questions}</em></div><div class="row">Erros<em>${r.errors}</em></div><div class="row">“Não encontrei”<em>${r.not_found}</em></div><div class="row">👍 / 👎<em>${r.up} / ${r.down}</em></div>`,
+  })), { fmt: v => Math.round(v), xLabel: i => shortDay(i.label), integer: true });
+  lineChart($("#ch-latency"), d.daily.map(r => r.day), [
+    { name: "p50", color: "var(--s1)", values: d.daily.map(r => r.latency_p50) },
+    { name: "p95", color: "var(--s2)", values: d.daily.map(r => r.latency_p95) },
+  ], { fmt: v => secs(v), xLabel: shortDay });
+  const segs = STAGES.map(([k, name, color]) => ({ name, color, value: stageValue(d.stages, k) }));
+  $("#stages-sub").textContent = !d.stage_sample ? "Tempo médio por etapa numa pergunta"
+    : d.stage_basis === "generated" ? `Tempo médio por etapa, em ${d.stage_sample} pergunta(s) que chegaram ao LLM`
+    : `Tempo médio por etapa, em ${d.stage_sample} pergunta(s) — nenhuma chegou ao LLM no período (todas “não encontrei”)`;
+  stackedBar($("#ch-stages"), segs, { fmt: secs });
+  const total = segs.reduce((a, s) => a + s.value, 0);
+  $("#stages-table").innerHTML = `<tr><th>Etapa</th><th class="num">Média</th><th class="num">Parcela</th></tr>` +
+    segs.map(s => `<tr><td>${s.name}</td><td class="num">${secs(s.value)}</td><td class="num">${total ? pct(s.value / total, 1) : "—"}</td></tr>`).join("");
+}
+
+// ── Ranking ────────────────────────────────────────────────────
+function configChips(c) {
+  const opts = [c.rerank && "reranker", c.hyde && "HyDE", c.multi_query && `multi-query ${c.multi_query}`].filter(Boolean);
+  return `<span class="chip">${esc((c.embedding_model || c.embedding || "?").split("/").pop())}</span><span class="chip">${esc(c.chunker || c.chunking || "?")}</span>` +
+    (opts.length ? opts.map(o => `<span class="chip">${o}</span>`).join("") : `<span class="chip">busca padrão</span>`);
+}
+
+async function loadRanking() {
+  const [rows, bench] = await Promise.all([api(`/api/ranking?${q()}`), api("/api/benchmarks")]);
+  $("#ranking-table").innerHTML = rows.length ? `<tr><th>#</th><th>Modelo</th><th>Índice e busca</th><th class="num">Perguntas</th><th class="num">Satisfação</th><th class="num">Com citação</th><th class="num">Não encontrei</th><th class="num">Erros</th><th class="num">Latência p50</th><th class="num">p95</th></tr>` +
+    rows.map((r, i) => `<tr><td class="faint">${i + 1}</td><td>${esc(r.llm_model || "—")}</td><td>${configChips(r)}</td><td class="num">${r.questions}</td>
+      <td class="num">${pct(r.satisfaction)} <span class="faint">(${r.up}👍 ${r.down}👎)</span></td><td class="num">${pct(r.citation_rate)}</td><td class="num">${pct(r.not_found_rate)}</td>
+      <td class="num">${pct(r.error_rate, 1)}</td><td class="num">${secs(r.latency_p50)}</td><td class="num">${secs(r.latency_p95)}</td></tr>`).join("")
+    : `<tr><td class="empty">Nenhuma pergunta no período.</td></tr>`;
+  const top = [...bench].sort((a, b) => b.quality_score - a.quality_score).slice(0, 10);
+  $("#bench-ranking-table").innerHTML = top.length ? benchHeader(true) + top.map((b, i) => benchRow(b, i + 1)).join("")
+    : `<tr><td class="empty">Nenhum benchmark ainda — rode um na aba Benchmarks.</td></tr>`;
+}
+
+// ── Benchmarks ─────────────────────────────────────────────────
+let benchRuns = [], selectedBench = null, jobTimer = null;
+const scoreOf = v => v == null ? "—" : v.toFixed(0);
+const fiveScale = v => v == null ? "—" : `${v.toFixed(1)}/5`;
+
+function benchHeader(rank) {
+  return `<tr>${rank ? "<th>#</th>" : ""}<th>Quando</th><th>Execução</th><th>Configuração</th><th class="num" title="Alguma fonte esperada no top-k">Hit</th><th class="num" title="Média de 1/posição da 1ª fonte correta">MRR</th><th class="num">Recall</th>
+    <th class="num" title="Afirmações suportadas pelos documentos">Fidelidade</th><th class="num">Relevância</th><th class="num" title="Concorda com a resposta de referência">Correção</th><th class="num" title="Disse “não encontrei” quando a resposta não existe">Abstenção</th>
+    <th class="num">Busca p50</th><th class="num">Geração p50</th><th class="num">Nota</th></tr>`;
+}
+function benchRow(b, rank) {
+  const s = b.summary;
+  return `<tr class="click ${selectedBench === b.name ? "sel" : ""}" data-name="${esc(b.name)}">${rank ? `<td class="faint">${rank}</td>` : ""}<td style="white-space:nowrap">${when(b.started_at)}</td>
+    <td>${esc(b.label || "—")}<div class="faint" style="font-size:11.5px">${b.generate ? "busca + respostas" : "só busca"} · ${b.questions} perg. · ${esc(b.corpus || "")}</div></td>
+    <td>${b.llm_model && b.generate ? `<span class="chip">${esc(b.llm_model)}</span>` : ""}${configChips(b)}</td>
+    <td class="num">${pct(s.hit)}</td><td class="num">${num(s.reciprocal_rank)}</td><td class="num">${pct(s.recall)}</td>
+    <td class="num">${pct(s.faithfulness)}</td><td class="num">${fiveScale(s.answer_relevancy)}</td><td class="num">${fiveScale(s.correctness)}</td><td class="num">${pct(s.abstention)}</td>
+    <td class="num">${secs(s.retrieval_latency_p50_s ?? s.retrieval_latency_s)}</td><td class="num">${secs(s.generation_latency_p50_s)}${s.generation_tokens_per_s ? `<div class="faint" style="font-size:11px">${s.generation_tokens_per_s.toFixed(1)} tok/s</div>` : ""}</td>
+    <td class="num"><b>${scoreOf(b.quality_score)}</b></td></tr>`;
+}
+
+async function loadBenchOptions() {
+  const o = await api("/api/options");
+  const opt = (v, def, label = v) => `<option value="${esc(v)}" ${v === def ? "selected" : ""}>${esc(label)}${v === def ? " (padrão)" : ""}</option>`;
+  $("#b-emb").innerHTML = o.embeddings.map(e => opt(e, o.default_embedding, e.split("/").pop())).join("");
+  $("#b-chunk").innerHTML = o.chunkers.map(c => opt(c, o.default_chunker)).join("");
+  $("#b-model").innerHTML = (o.models.length ? o.models : [o.default_model]).map(m => opt(m, o.default_model)).join("");
+  $("#bench-sub").innerHTML = `Mede a busca (e, opcionalmente, as respostas) contra o golden set: <b>${o.golden_questions}</b> perguntas em <code>eval/golden_set.json</code>. Juiz: <code>${esc(o.judge_model)}</code>.` +
+    (o.ollama_error ? ` <span class="bad">Ollama indisponível: ${esc(o.ollama_error)}</span>` : "");
+}
+
+async function loadBenchmarks() {
+  benchRuns = await api("/api/benchmarks");
+  const runs = [...benchRuns].sort((a, b) => a.started_at.localeCompare(b.started_at));
+  barChart($("#ch-bench"), runs.map(b => ({
+    label: b.started_at, value: b.quality_score,
+    tip: `<div class="t">${esc(b.label || when(b.started_at))}</div><div class="row">Nota<em>${scoreOf(b.quality_score)}</em></div>
+      <div class="row">${esc((b.embedding || "").split("/").pop())} + ${esc(b.chunking || "")}<em></em></div><div class="row">${b.generate ? "busca + respostas" : "só busca"}<em>${when(b.started_at)}</em></div>`,
+  })), { fmt: v => Math.round(v), max: 100, xLabel: i => new Date(i.label).toLocaleDateString("pt-BR", { day: "2-digit", month: "2-digit" }) });
+  const sorted = [...benchRuns].sort((a, b) => b.started_at.localeCompare(a.started_at));
+  $("#bench-table").innerHTML = sorted.length ? benchHeader(false) + sorted.map(b => benchRow(b)).join("")
+    : `<tr><td class="empty">Nenhuma execução ainda. Use o formulário acima.</td></tr>`;
+}
+
+// "a, a, b, a" → "a ×3, b": mesma ordem da 1ª aparição (o 1º chip é o que veio no topo)
+function groupSources(list) {
+  const counts = new Map();
+  list.forEach(f => counts.set(f, (counts.get(f) || 0) + 1));
+  return [...counts].map(([f, n]) => `<span class="chip">${esc(f)}${n > 1 ? ` ×${n}` : ""}</span>`).join("");
+}
+
+async function showBench(name) {
+  selectedBench = name;
+  document.querySelectorAll("#bench-table tr[data-name]").forEach(tr => tr.classList.toggle("sel", tr.dataset.name === name));
+  const b = await api(`/api/benchmarks/result/${encodeURIComponent(name)}`);
+  const panel = $("#bench-detail"); panel.hidden = false;
+  const gen = b.rows.some(r => "answer" in r);
+  panel.innerHTML = `<h3>${esc(b.label || b.name)}</h3><div class="sub">${when(b.started_at)} · ${b.duration_s ? secs(b.duration_s) + " de execução · " : ""}${esc(b.name)}</div>
+    <div class="scroll"><table><tr><th></th><th>Pergunta</th><th>Esperado</th><th>Recuperado (ordem)</th>${gen ? `<th class="num">Fidelidade</th><th class="num">Relev.</th><th class="num">Correção</th><th>Resposta</th>` : ""}<th class="num">Busca</th></tr>` +
+    b.rows.map(r => {
+      const icon = !("hit" in r) ? (gen ? (r.abstention ? `<span class="ok" title="Abstenção correta">✓</span>` : `<span class="bad" title="Devia dizer “não encontrei”">✕</span>`) : `<span class="faint">➖</span>`)
+        : r.hit ? `<span class="ok">✓</span>` : `<span class="bad">✕</span>`;
+      return `<tr><td>${icon}</td><td class="q">${esc(r.question)}</td><td>${(r.expected_sources || []).map(s => `<span class="chip">${esc(s)}</span>`).join("") || `<span class="faint">nenhum</span>`}</td>
+        <td>${groupSources(r.retrieved || [])}</td>
+        ${gen ? `<td class="num">${pct(r.faithfulness)}</td><td class="num">${r.answer_relevancy ?? "—"}</td><td class="num">${r.correctness ?? "—"}</td>
+        <td><details><summary>ver</summary><div class="answer">${esc(r.answer || "")}</div>${r.unsupported_claims?.length ? `<div class="note bad">Não suportado: ${r.unsupported_claims.map(esc).join("; ")}</div>` : ""}</details></td>` : ""}
+        <td class="num">${secs(r.retrieval_latency_s)}</td></tr>`;
+    }).join("") + `</table></div>`;
+  panel.scrollIntoView({ behavior: "smooth", block: "nearest" });
+}
+
+$("#bench-table").addEventListener("click", e => { const tr = e.target.closest("tr[data-name]"); if (tr) showBench(tr.dataset.name); });
+$("#bench-ranking-table").addEventListener("click", e => {
+  const tr = e.target.closest("tr[data-name]"); if (!tr) return;
+  switchView("bench"); showBench(tr.dataset.name);
+});
+
+$("#b-run").onclick = async () => {
+  const body = {
+    label: $("#b-label").value.trim(), embedding: $("#b-emb").value, chunker: $("#b-chunk").value, model: $("#b-model").value,
+    generate: $("#b-gen").checked, rerank: $("#b-rerank").checked, hyde: $("#b-hyde").checked,
+    multi_query: +$("#b-mq").value, main_index: $("#b-index").value === "main",
+  };
+  try {
+    await api("/api/benchmarks/run", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+    pollJob();
+  } catch (e) { $("#b-status").innerHTML = `<span class="bad">${esc(e.message)}</span>`; }
+};
+$("#b-cancel").onclick = () => api("/api/benchmarks/job/cancel", { method: "POST" }).catch(e => $("#b-status").textContent = e.message);
+
+async function pollJob() {
+  clearTimeout(jobTimer);
+  let j;
+  try { j = await api("/api/benchmarks/job"); } catch { return; }
+  const running = !!j.running;
+  $("#b-run").disabled = running; $("#b-cancel").hidden = !running;
+  if (j.started_at) {
+    $("#b-progress").hidden = false;
+    const done = j.done_questions || 0, total = j.total || 0;
+    $("#b-bar").style.width = total ? `${100 * done / total}%` : "4%";
+    $("#b-current").textContent = running
+      ? (total ? `Pergunta ${Math.min(j.i || 1, total)} de ${total}: ${j.question || "…"}` : "Carregando modelos e preparando o índice…")
+      : j.cancelled ? "Interrompido." : j.error ? "" : `Concluído: ${total} pergunta(s).`;
+    $("#b-log").textContent = (j.log || []).join("\n");
+    $("#b-status").innerHTML = running ? "Rodando…" : j.error ? `<span class="bad">Falhou: ${esc(j.error)}</span>` : j.result ? `<span class="ok">✓ Salvo em ${esc(j.result)}</span>` : "";
+  }
+  if (running) jobTimer = setTimeout(pollJob, 1500);
+  else if (j.result && !benchRuns.some(b => b.name === j.result)) { await loadBenchmarks(); showBench(j.result); }
+}
+
+// ── Perguntas ──────────────────────────────────────────────────
+let traceFilter = "all", selectedTrace = null;
+function ratingIcon(r) { return r === 1 ? "👍" : r === -1 ? "👎" : `<span class="faint">—</span>`; }
+function outcome(t) {
+  if (t.error) return `<span class="chip bad" title="${esc(t.error)}">erro</span>`;
+  const c = [];
+  if (t.not_found) c.push(`<span class="chip">não encontrei</span>`);
+  else c.push(t.has_citation ? `<span class="chip">citou</span>` : `<span class="chip bad">sem citação</span>`);
+  if (t.invalid_citations) c.push(`<span class="chip bad">${t.invalid_citations} citação inválida</span>`);
+  if (t.history_turns) c.push(`<span class="chip" title="Usou o histórico da conversa">histórico</span>`);
+  if (t.cache_hit) c.push(`<span class="chip" title="Servida do cache: sem busca nem LLM">⚡ cache</span>`);
+  return c.join("");
+}
+
+async function loadTraces() {
+  const rows = await api(`/api/traces?${q()}&filter=${traceFilter}`);
+  $("#traces-table").innerHTML = rows.length
+    ? `<tr><th>Quando</th><th>Pergunta</th><th>Avaliação</th><th>Resultado</th><th class="num">Latência</th><th class="num">1º token</th><th>Modelo e índice</th></tr>` +
+      rows.map(t => `<tr class="click ${selectedTrace === t.id ? "sel" : ""}" data-id="${t.id}"><td style="white-space:nowrap">${when(t.created_at)}</td>
+        <td class="q">${esc(t.question)}${t.rating_comment ? `<div class="note">“${esc(t.rating_comment)}”</div>` : ""}</td>
+        <td>${ratingIcon(t.rating)}</td><td>${outcome(t)}</td><td class="num">${secs(t.t_total)}</td><td class="num">${secs(t.t_ttft)}</td>
+        <td><span class="chip">${esc(t.llm_model || "—")}</span>${configChips(t)}</td></tr>`).join("")
+    : `<tr><td class="empty">Nada com esse filtro no período.</td></tr>`;
+}
+
+async function showTrace(id) {
+  selectedTrace = id;
+  document.querySelectorAll("#traces-table tr[data-id]").forEach(tr => tr.classList.toggle("sel", +tr.dataset.id === id));
+  const t = await api(`/api/traces/${id}`);
+  const panel = $("#trace-detail"); panel.hidden = false;
+  panel.innerHTML = `<h3>${esc(t.question)}</h3><div class="sub">${when(t.created_at)} · trace #${t.id}</div>
+    <dl class="kv">
+      ${t.search_query && t.search_query !== t.question ? `<dt>Buscou por</dt><dd>${esc(t.search_query)}</dd>` : ""}
+      <dt>Avaliação</dt><dd>${ratingIcon(t.rating)} ${t.rating_comment ? `“${esc(t.rating_comment)}”` : ""}</dd>
+      <dt>Resultado</dt><dd>${outcome(t)}</dd>
+      <dt>Configuração</dt><dd><span class="chip">${esc(t.llm_model || "—")}</span>${configChips(t)}${t.history_turns ? `<span class="chip">${t.history_turns} troca(s) de histórico</span>` : ""}</dd>
+      <dt>Busca</dt><dd>${t.candidates ?? "—"} candidatos → ${t.num_docs ?? "—"} trechos ao LLM · melhor similaridade ${num(t.top_score)}${t.top_rerank != null ? ` · melhor reranker ${num(t.top_rerank, 3)}` : ""}</dd>
+      <dt>Tokens</dt><dd>${t.input_tokens ?? "—"} entrada · ${t.output_tokens ?? "—"} saída</dd>
+      ${t.error ? `<dt>Erro</dt><dd class="bad">${esc(t.error)}</dd>` : ""}
+    </dl>
+    <h3 style="margin-top:14px">Tempo por etapa <span class="faint" style="font-weight:400">— total ${secs(t.t_total)}, 1º token em ${secs(t.t_ttft)}</span></h3>
+    <div class="chart" id="ch-trace"></div>
+    ${t.sources.length ? `<h3 style="margin-top:14px">Trechos entregues ao LLM</h3><div class="scroll"><table><tr><th>[n]</th><th>Fonte</th><th>Citado</th><th class="num">Similaridade</th><th class="num">Reranker</th></tr>` +
+      t.sources.map(s => `<tr><td>${s.n}</td><td>${esc(s.label)}</td><td>${s.cited ? `<span class="ok">✓ sim</span>` : `<span class="faint">não</span>`}</td><td class="num">${num(s.score, 3)}</td><td class="num">${num(s.rerank_score, 3)}</td></tr>`).join("") + `</table></div>` : ""}
+    <h3 style="margin-top:14px">Resposta</h3><div class="answer">${esc(t.answer || "")}</div>`;
+  stackedBar($("#ch-trace"), STAGES.map(([k, name, color]) => ({ name, color, value: stageValue(t.stages, k) })), { fmt: secs });
+  panel.scrollIntoView({ behavior: "smooth", block: "nearest" });
+}
+
+$("#traces-table").addEventListener("click", e => { const tr = e.target.closest("tr[data-id]"); if (tr) showTrace(+tr.dataset.id); });
+$("#trace-filters").addEventListener("click", e => {
+  const b = e.target.closest("button"); if (!b) return;
+  traceFilter = b.dataset.f;
+  document.querySelectorAll("#trace-filters button").forEach(x => x.classList.toggle("on", x === b));
+  loadTraces();
+});
+
+// ── Sistema ────────────────────────────────────────────────────
+const bytes = n => n == null ? "—" : n < 1e6 ? `${(n / 1e3).toFixed(0)} KB` : n < 1e9 ? `${(n / 1e6).toFixed(1)} MB` : `${(n / 1e9).toFixed(2)} GB`;
+async function loadSystem() {
+  const h = await api("/api/health");
+  const c = h.chat, o = h.ollama;
+  $("#system").innerHTML = `
+    <div class="card"><h3>Chat</h3><div class="sub">${esc(h.chat_url)}</div>
+      ${c.ok ? `${status("good", "no ar")}<dl class="kv" style="margin-top:10px"><dt>LLM</dt><dd>${esc(c.llm_backend)} · ${esc(c.llm_model)}</dd><dt>Índice em uso</dt><dd>${esc((c.embedding_model || "").split("/").pop())} + ${esc(c.chunker)}</dd><dt>Modelos carregados</dt><dd>${c.loaded ? "sim" : "ainda não (carregam na 1ª pergunta)"}</dd></dl>`
+        : `${status("critical", "fora do ar")}<p class="muted">${esc(c.error)}</p><p class="note">Suba com <code>.venv\\Scripts\\python app/server.py</code></p>`}</div>
+    ${o ? `<div class="card"><h3>Ollama</h3><div class="sub">${esc(o.host)}</div>
+      ${o.ok ? `${status("good", "no ar")}<dl class="kv" style="margin-top:10px"><dt>Instalados</dt><dd>${o.installed.map(m => `<span class="chip">${esc(m)}</span>`).join("") || "nenhum"}</dd>
+        <dt>Em memória</dt><dd>${o.loaded.length ? o.loaded.map(m => `<span class="chip">${esc(m.name)}${m.vram_gb ? ` · ${m.vram_gb} GB VRAM` : " · CPU"}</span>`).join("") : "nenhum (carrega na próxima pergunta)"}</dd></dl>`
+        : `${status("critical", "fora do ar")}<p class="muted">${esc(o.error)}</p><p class="note">Rode <code>ollama serve</code></p>`}</div>` : ""}
+    <div class="card"><h3>Índices</h3><div class="sub">Uma coleção por embedding + chunker; <code>bench__…</code> são do benchmark</div>
+      ${h.indexes ? `<table><tr><th>Coleção</th><th class="num">Docs</th><th class="num">Trechos</th></tr>${h.indexes.map(i => `<tr><td>${esc(i.name)}</td><td class="num">${i.documents}</td><td class="num">${i.chunks}</td></tr>`).join("")}</table>` : `<p class="muted">${esc(h.indexes_error || "indisponível")}</p>`}</div>
+    <div class="card"><h3>Dados</h3><div class="sub">Verificado às ${new Date(h.checked_at).toLocaleTimeString("pt-BR")}</div>
+      <dl class="kv"><dt>Perguntas registradas</dt><dd>${h.traces.count}${h.traces.first ? ` · desde ${when(h.traces.first)}` : ""}</dd><dt>Conversas</dt><dd>${h.conversations ?? 0}</dd>
+      ${Object.entries(h.storage).map(([k, v]) => `<dt>${esc(k)}</dt><dd>${bytes(v)}</dd>`).join("")}</dl></div>`;
+}
+
+// ── Navegação e atualização ────────────────────────────────────
+const loaders = { overview: loadOverview, ranking: loadRanking, bench: () => Promise.all([loadBenchmarks(), pollJob()]), traces: loadTraces, system: loadSystem };
+async function refresh() {
+  try { await loaders[view](); } catch (e) { console.error(e); }
+}
+function switchView(v) {
+  view = v;
+  document.querySelectorAll("#tabs button").forEach(b => b.classList.toggle("on", b.dataset.view === v));
+  document.querySelectorAll(".view").forEach(s => s.classList.toggle("on", s.id === `view-${v}`));
+  try { localStorage.setItem("monitor-view", v); } catch {}
+  refresh();
+}
+$("#tabs").addEventListener("click", e => { const b = e.target.closest("button"); if (b) switchView(b.dataset.view); });
+$("#period").addEventListener("click", e => {
+  const b = e.target.closest("button"); if (!b) return;
+  days = +b.dataset.days;
+  document.querySelectorAll("#period button").forEach(x => x.classList.toggle("on", x === b));
+  try { localStorage.setItem("monitor-days", String(days)); } catch {}
+  refresh();
+});
+$("#refresh").onclick = refresh;
+setInterval(() => { if (view === "overview" && !document.hidden) refresh(); }, 30000);
+let resizeTimer;
+new ResizeObserver(() => { clearTimeout(resizeTimer); resizeTimer = setTimeout(() => { if (view === "overview") drawOverview(); else if (view === "bench") loadBenchmarks(); }, 150); }).observe(document.body);
+
+try {
+  const d = localStorage.getItem("monitor-days"); if (d !== null) { days = +d; document.querySelectorAll("#period button").forEach(x => x.classList.toggle("on", +x.dataset.days === days)); }
+  const v = localStorage.getItem("monitor-view"); if (v && loaders[v]) view = v;
+} catch {}
+loadBenchOptions().catch(e => $("#bench-sub").textContent = e.message);
+switchView(view);
+pollJob();
+</script>
+</body>
+</html>

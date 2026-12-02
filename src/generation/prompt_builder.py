@@ -84,11 +84,19 @@ def reorder_for_lost_in_middle(docs: list[dict]) -> list[dict]:
     return front + back[::-1]
 
 
-def fit_to_budget(docs: list[dict], max_chars: int) -> list[dict]:
-    """Mantém os docs mais relevantes que cabem no orçamento (sempre ao menos 1)."""
+def fit_to_budget(docs: list[dict], max_chars: int, min_partial: int = 400) -> list[dict]:
+    """
+    Mantém os docs mais relevantes que cabem no orçamento (sempre ao menos 1).
+    O primeiro que não cabe inteiro entra CORTADO se sobrar espaço útil (>= min_partial
+    caracteres, ~100 tokens): jogar fora um trecho relevante de 3000 chars (parent-child)
+    só porque passou um pouco do limite desperdiça contexto.
+    """
     kept, total = [], 0
     for doc in docs:
         if kept and total + len(doc["text"]) > max_chars:
+            room = max_chars - total
+            if room >= min_partial:
+                kept.append({**doc, "text": doc["text"][:room].rstrip() + " […]", "truncated": True})
             break
         kept.append(doc)
         total += len(doc["text"])

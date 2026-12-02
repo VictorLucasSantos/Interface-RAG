@@ -14,10 +14,15 @@ GERAÇÃO (LLM-as-judge, custa chamadas de API — inspirado no RAGAS):
   - Faithfulness     : fração das afirmações da resposta suportadas pelo contexto
   - Answer relevancy : a resposta responde à pergunta? (1-5)
   - Correctness      : concorda com a resposta de referência? (1-5)
+
+SINAIS DE PRODUÇÃO (grátis, calculados em toda resposta — ver answer_signals):
+  - não encontrei, citou ou não, citações inválidas, cobertura de citação, truncada
 """
 
 import json
+import re
 
+from src.generation.generator import NOT_FOUND
 from src.llm import parse_json
 
 
@@ -40,6 +45,79 @@ def retrieval_metrics(docs: list[dict], expected_sources: list[str]) -> dict:
         "reciprocal_rank": 1 / first_hit if first_hit else 0.0,
         "recall": len(found) / len(expected_sources),
     }
+
+
+def answer_signals(answer: str, sources: list[dict]) -> dict:
+    """
+    Sinais de qualidade baratos de UMA resposta, sem chamar LLM — servem para
+    monitorar produção, onde não há resposta de referência.
+
+      not_found          : respondeu "não encontrei" (abstenção)
+      has_citation       : citou ao menos um documento válido
+      invalid_citations  : números [n] que não existem no prompt (citação inventada)
+      cited_count        : quantos documentos diferentes foram citados
+      citation_coverage  : citados / documentos entregues ao modelo
+      truncated, refused : estourou max_tokens / o modelo recusou
+    """
+    cited = {int(n) for n in re.findall(r"\[(\d+)\]", answer)}
+    valid = {s["n"] for s in sources}
+    text = answer.strip()
+    # O modelo às vezes copia as aspas do prompt, põe em negrito ou abre com "Desculpe, ..."
+    opening = re.sub(r"[\"“”*_>`]", "", text[:160]).lower()
+    return {
+        "not_found": "não encontrei essa informação" in opening or opening.lstrip().startswith("não encontrei"),
+        "has_citation": bool(cited & valid),
+        "invalid_citations": len(cited - valid),
+        "cited_count": len(cited & valid),
+        "sources_count": len(sources),
+        "citation_coverage": len(cited & valid) / len(sources) if sources else 0.0,
+        "truncated": "[resposta truncada" in answer,
+        "refused": text.startswith("O modelo recusou"),
+    }
+
+
+def percentile(values: list[float], p: float) -> float | None:
+    """Percentil com interpolação linear (p em 0-100). None se não houver valores."""
+    values = sorted(v for v in values if v is not None)
+    if not values:
+        return None
+    pos = (len(values) - 1) * p / 100
+    lo, hi = int(pos), min(int(pos) + 1, len(values) - 1)
+    return values[lo] + (values[hi] - values[lo]) * (pos - lo)
+
+
+# Peso de cada métrica na nota de qualidade. Fidelidade e correção pesam o dobro:
+# uma resposta inventada ou errada é pior do que um documento achado na posição 2.
+QUALITY_WEIGHTS = {
+    "hit": 1.0,
+    "reciprocal_rank": 1.0,
+    "recall": 1.0,
+    "faithfulness": 2.0,
+    "answer_relevancy": 1.0,   # 1-5 → 0-1
+    "correctness": 2.0,        # 1-5 → 0-1
+    "abstention": 1.0,         # disse "não encontrei" quando devia
+    "false_abstention": 1.0,   # disse "não encontrei" quando a resposta existia (invertida)
+}
+
+
+def quality_score(summary: dict) -> float:
+    """
+    Nota de 0 a 100 de uma execução do benchmark: média ponderada (QUALITY_WEIGHTS)
+    das métricas presentes, todas levadas para 0-1 com "maior é melhor".
+    Só retrieval → considera hit/MRR/recall; com --generate entra a geração.
+    """
+    total = weight = 0.0
+    for key, w in QUALITY_WEIGHTS.items():
+        if key not in summary:
+            continue
+        value = summary[key]
+        if key in ("answer_relevancy", "correctness"):
+            value = (value - 1) / 4 if value >= 1 else 0.0
+        elif key == "false_abstention":
+            value = 1 - value
+        total += w * max(0.0, min(1.0, value))
+        weight += w
+    return round(100 * total / weight, 1) if weight else 0.0
 
 
 def aggregate(rows: list[dict]) -> dict:

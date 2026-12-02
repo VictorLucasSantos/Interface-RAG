@@ -7,6 +7,10 @@ vetorial, busca híbrida (vetorial + BM25 com RRF) e gera respostas com citaçõ
 usando um **modelo local via Ollama** (padrão, grátis, nada sai da máquina) ou
 **Claude** pela API.
 
+Tem duas interfaces web: o **chat** (alimentar a base e perguntar) e o **monitor**
+(qualidade, avaliações 👍/👎, benchmarks e desempenho de cada etapa).
+👉 **[EXPLICACAO.md](EXPLICACAO.md)** explica o sistema inteiro e como ler cada métrica.
+
 ---
 
 ## 🚀 Como usar
@@ -32,9 +36,10 @@ python scripts/query.py            # modo interativo
 # 4b. Ou use a interface web: envia arquivos, cola texto, remove documentos e conversa
 python app/server.py               # http://127.0.0.1:8765
 
-# 5. Avalie
-python scripts/evaluate.py         # retrieval (grátis)
-python scripts/evaluate.py --generate   # + geração e LLM-as-judge (usa a API)
+# 5. Acompanhe e avalie
+python monitor/server.py           # monitor: http://127.0.0.1:8767 (também roda benchmarks)
+python scripts/evaluate.py         # benchmark só da busca (rápido, sem LLM)
+python scripts/evaluate.py --generate   # + respostas e LLM-as-judge
 
 # Testes
 pytest
@@ -78,6 +83,9 @@ scripts/                       # index_documents.py, query.py, evaluate.py
 app/server.py                  # interface web (FastAPI): base, seletores de índice/modelo, chat com streaming
 app/conversations.py           # histórico de conversas (SQLite em data/conversations.db)
 app/static/index.html          # página única, sem build
+monitor/server.py              # monitor: telemetria, avaliações, ranking, benchmarks, saúde
+src/observability/telemetry.py # um trace por pergunta em data/telemetry.db
+EXPLICACAO.md                  # como tudo funciona e como ler as métricas
 tests/                         # testes unitários (sem rede, sem API)
 ```
 
@@ -139,5 +147,8 @@ Tudo fica em `config.py`, e a maior parte também pode ser definida no `.env`:
 - **Produção**: `VECTOR_BACKEND=qdrant` + `pip install qdrant-client` +
   `docker run -p 6333:6333 qdrant/qdrant`.
 
-Antes de mudar qualquer parâmetro de busca, rode `python scripts/evaluate.py`,
-faça a mudança e rode de novo. Os resultados ficam em `eval/results/` para comparar.
+Antes de mudar qualquer parâmetro de busca, rode um benchmark (pelo monitor ou
+`python scripts/evaluate.py`), faça a mudança e rode de novo. Os resultados ficam em
+`eval/results/` e o monitor compara as execuções lado a lado. O benchmark usa um índice
+isolado com os documentos de `examples/`; para medir a sua base, escreva um golden set
+sobre os seus documentos e use `--main-index` (veja a seção 8 do EXPLICACAO.md).
